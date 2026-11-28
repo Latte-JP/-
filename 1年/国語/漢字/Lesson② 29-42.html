@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>漢字書き取りドリル</title>
+    <style>
+        body {
+            font-family: "Helvetica Neue", Arial, sans-serif;
+            text-align: center;
+            background-color: #f0f4f8;
+            margin: 0;
+            padding: 20px;
+            overscroll-behavior: none; /* バウンススクロール防止 */
+        }
+        h1 { font-size: 1.2rem; color: #333; }
+        
+        /* 問題表示エリア */
+        #question-area {
+            font-size: 1.5rem;
+            margin-bottom: 20px;
+            background: white;
+            padding: 20px;
+            border-radius: 10px;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+        }
+        .highlight {
+            color: #e74c3c;
+            font-weight: bold;
+            text-decoration: underline;
+        }
+
+        /* キャンバスエリア */
+        #canvas-container {
+            position: relative;
+            display: inline-block;
+            border: 2px solid #333;
+            background-color: white;
+            border-radius: 8px;
+            cursor: crosshair;
+            touch-action: none; /* スクロール無効化（描画のため） */
+        }
+        canvas {
+            display: block;
+        }
+
+        /* UIボタン */
+        .controls {
+            margin-top: 15px;
+            display: flex;
+            justify-content: center;
+            gap: 10px;
+        }
+        button {
+            padding: 10px 20px;
+            font-size: 1rem;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            color: white;
+        }
+        #clear-btn { background-color: #95a5a6; }
+        #submit-btn { background-color: #3498db; }
+        
+        /* 結果表示 */
+        #result-area {
+            margin-top: 20px;
+            font-size: 1.2rem;
+            font-weight: bold;
+            min-height: 1.5em;
+        }
+        .correct { color: #27ae60; }
+        .incorrect { color: #c0392b; }
+        
+        /* 認識された文字のデバッグ表示（必要なら見る） */
+        #recognized-text {
+            font-size: 0.8rem;
+            color: #7f8c8d;
+            margin-top: 5px;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>漢字書き取りドリル</h1>
+
+    <div id="question-area">
+        問題読み込み中...
+    </div>
+
+    <div id="canvas-container">
+        <canvas id="drawing-canvas" width="300" height="300"></canvas>
+    </div>
+
+    <div id="recognized-text">ここに認識結果が表示されます</div>
+
+    <div id="result-area"></div>
+
+    <div class="controls">
+        <button id="clear-btn" onclick="clearCanvas()">書き直す</button>
+        <button id="submit-btn" onclick="checkAnswer()">答え合わせ</button>
+    </div>
+
+    <script>
+        // --- 1. 問題データ ---
+        const questions = [
+            { q: "<span class='highlight'>キョガク</span> の富を築き上げた。", a: "巨額" },
+            { q: "立論の <span class='highlight'>テンキョ</span> を示す。", a: "典拠" },
+            { q: "動かぬ <span class='highlight'>ショウコ</span> をつかんだ。", a: "証拠" },
+            { q: "人生は長 <span class='highlight'>キョリ</span> 走のようだ。", a: "距離" },
+            { q: "<span class='highlight'>ボウギョ</span> の構えを取る。", a: "防御" },
+            { q: "おみくじが <span class='highlight'>ダイキョウ</span> だった。", a: "大凶" },
+            { q: "海に向かって <span class='highlight'>サケ</span> ぶ。", a: "叫" },
+            { q: "経済が <span class='highlight'>フキョウ</span> に陥（おちい）る。", a: "不況" },
+            { q: "この辺は川幅が <span class='highlight'>セバ</span> まっている。", a: "狭" },
+            { q: "心遣（こころづか）いに <span class='highlight'>キョウシュク</span> する。", a: "恐縮" },
+            { q: "<span class='highlight'>オンキョウ</span> 効果抜群（ばつぐん）の空間。", a: "音響" },
+            { q: "除夜（じょや）の鐘（かね）が冬空に <span class='highlight'>ヒビ</span> いている。", a: "響" },
+            { q: "<span class='highlight'>キョウテン</span> 動地の大事件。", a: "驚天" },
+            { q: "地震に <span class='highlight'>オドロ</span> いて表に飛び出す。", a: "驚" }
+        ];
+
+        let currentQuestionIndex = 0;
+        
+        // --- 2. キャンバス設定 ---
+        const canvas = document.getElementById('drawing-canvas');
+        const ctx = canvas.getContext('2d');
+        let isDrawing = false;
+        
+        // ストローク情報をGoogle API用に保存する配列
+        // 形式: [ [x配列, y配列, 時間配列], [x配列, y配列, 時間配列], ... ]
+        let strokes = []; 
+        let currentStrokeX = [];
+        let currentStrokeY = [];
+        let currentStrokeT = [];
+
+        // 線のスタイル
+        ctx.lineWidth = 5;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = 'black';
+
+        // --- 3. 描画イベントリスナー (マウス & タッチ対応) ---
+        function startDrawing(e) {
+            e.preventDefault();
+            isDrawing = true;
+            
+            // 新しいストロークの開始
+            currentStrokeX = [];
+            currentStrokeY = [];
+            currentStrokeT = [];
+
+            const pos = getPos(e);
+            ctx.beginPath();
+            ctx.moveTo(pos.x, pos.y);
+            
+            // 座標記録
+            recordPoint(pos.x, pos.y);
+        }
+
+        function draw(e) {
+            if (!isDrawing) return;
+            e.preventDefault();
+            const pos = getPos(e);
+            ctx.lineTo(pos.x, pos.y);
+            ctx.stroke();
+            
+            // 座標記録
+            recordPoint(pos.x, pos.y);
+        }
+
+        function stopDrawing(e) {
+            if (!isDrawing) return;
+            e.preventDefault();
+            isDrawing = false;
+            ctx.closePath();
+            
+            // ストロークを保存 (点が1つ以上ある場合のみ)
+            if (currentStrokeX.length > 0) {
+                strokes.push([currentStrokeX, currentStrokeY, currentStrokeT]);
+            }
+        }
+
+        // 座標取得ヘルパー関数
+        function getPos(e) {
+            const rect = canvas.getBoundingClientRect();
+            let clientX, clientY;
+            
+            if (e.touches && e.touches.length > 0) {
+                clientX = e.touches[0].clientX;
+                clientY = e.touches[0].clientY;
+            } else {
+                clientX = e.clientX;
+                clientY = e.clientY;
+            }
+            return {
+                x: clientX - rect.left,
+                y: clientY - rect.top
+            };
+        }
+
+        // 座標と時間を記録
+        function recordPoint(x, y) {
+            currentStrokeX.push(Math.round(x));
+            currentStrokeY.push(Math.round(y));
+            currentStrokeT.push(Date.now() - startTime);
+        }
+
+        let startTime = Date.now(); // アプリ開始時からの経過時間を使うため
+
+        // イベント登録
+        canvas.addEventListener('mousedown', startDrawing);
+        canvas.addEventListener('mousemove', draw);
+        canvas.addEventListener('mouseup', stopDrawing);
+        canvas.addEventListener('mouseout', stopDrawing);
+
+        // タッチイベント (スマホ用)
+        canvas.addEventListener('touchstart', startDrawing, { passive: false });
+        canvas.addEventListener('touchmove', draw, { passive: false });
+        canvas.addEventListener('touchend', stopDrawing);
+
+
+        // --- 4. Google Input Tools API を使った認識処理 ---
+        async function recognizeHandwriting() {
+            if (strokes.length === 0) return null;
+
+            // Google APIのエンドポイント
+            const url = "https://www.google.com/inputtools/request?ime=handwriting&app=mobilesearch&cs=1&oe=UTF-8";
+            
+            // APIに送るデータを作成
+            const data = {
+                "options": "enable_pre_space",
+                "requests": [{
+                    "writing_guide": {
+                        "writing_area_width": canvas.width,
+                        "writing_area_height": canvas.height
+                    },
+                    "ink": strokes, // 記録したストロークデータ
+                    "language": "ja"
+                }]
+            };
+
+            try {
+                const response = await fetch(url, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(data)
+                });
+
+                const result = await response.json();
+                
+                // 結果の解析 (APIのレスポンス構造に基づく)
+                if (result[1] && result[1][0] && result[1][0][1]) {
+                    const candidates = result[1][0][1]; // 認識候補の配列 (例: ["天気", "天", "矢気"])
+                    return candidates;
+                }
+                return [];
+
+            } catch (error) {
+                console.error("認識エラー:", error);
+                alert("認識に失敗しました。インターネット接続を確認してください。");
+                return [];
+            }
+        }
+
+        // --- 5. ゲームロジック ---
+        function loadQuestion() {
+            const q = questions[currentQuestionIndex];
+            document.getElementById('question-area').innerHTML = `Q${currentQuestionIndex + 1}. ${q.q}`;
+            document.getElementById('result-area').textContent = "";
+            document.getElementById('result-area').className = "";
+            document.getElementById('recognized-text').textContent = "（ここに認識された文字が出ます）";
+            clearCanvas();
+        }
+
+        function clearCanvas() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            strokes = [];
+            isDrawing = false;
+        }
+
+        async function checkAnswer() {
+            const resultArea = document.getElementById('result-area');
+            const recogArea = document.getElementById('recognized-text');
+            
+            resultArea.textContent = "判定中...";
+            
+            // 手書き認識実行
+            const candidates = await recognizeHandwriting();
+            
+            if (!candidates) {
+                resultArea.textContent = "文字を書いてください";
+                return;
+            }
+
+            // 認識結果を表示（デバッグ用）
+            recogArea.textContent = `認識候補: ${candidates.slice(0, 3).join(", ")}`;
+
+            const correctAnswer = questions[currentQuestionIndex].a;
+            
+            // 候補の中に正解が含まれているかチェック (Top 3くらいまで許容すると使いやすい)
+            // 完全一致のみにしたい場合は candidates[0] === correctAnswer にする
+            const isCorrect = candidates.includes(correctAnswer);
+
+            if (isCorrect) {
+                resultArea.textContent = "⭕ 正解！";
+                resultArea.className = "correct";
+                
+                // 1秒後に次の問題へ
+                setTimeout(() => {
+                    currentQuestionIndex++;
+                    if (currentQuestionIndex < questions.length) {
+                        loadQuestion();
+                    } else {
+                        alert("全問正解！お疲れ様でした！");
+                        currentQuestionIndex = 0;
+                        loadQuestion();
+                    }
+                }, 500);
+            } else {
+                resultArea.textContent = `❌ 残念... 正解は「${correctAnswer}」`;
+                resultArea.className = "incorrect";
+            }
+        }
+
+        // 初期化
+        loadQuestion();
+
+    </script>
+</body>
+</html>
